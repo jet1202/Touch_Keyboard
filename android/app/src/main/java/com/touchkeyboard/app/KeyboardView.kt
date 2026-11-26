@@ -23,7 +23,9 @@ import kotlin.math.min
 class KeyboardView(context: Context) : View(context) {
 
     interface Callbacks {
-        fun send(bytes: ByteArray)
+        /** キーの押下/解放。出力先 (有線/無線) は MainActivity 側で切り替える */
+        fun keys(codes: List<String>, down: Boolean)
+        fun releaseAllKeys()
         fun editButton(b: CustomButton, isNew: Boolean)
         fun customChanged()
     }
@@ -31,7 +33,6 @@ class KeyboardView(context: Context) : View(context) {
     var callbacks: Callbacks? = null
     var jis = true
         set(v) { field = v; rebuild() }
-    var repeat = true
     var haptics = true
 
     private var presetId = "tkl"
@@ -163,17 +164,11 @@ class KeyboardView(context: Context) : View(context) {
     fun releaseAll() {
         while (active.size() > 0) release(active.keyAt(0))
         fnCount = 0
-        callbacks?.send(byteArrayOf(5, 0, 0))
+        callbacks?.releaseAllKeys()
     }
 
     private fun sendCodes(codes: List<String>, down: Boolean) {
-        val out = ByteArray(codes.size * 3)
-        var n = 0
-        for (c in codes) {
-            val b = Keys.encode(c, down, jis, repeat) ?: continue
-            b.copyInto(out, n); n += 3
-        }
-        if (n > 0) callbacks?.send(if (n == out.size) out else out.copyOf(n))
+        if (codes.isNotEmpty()) callbacks?.keys(codes, down)
     }
 
     // ------------------------------------------------------------------ 描画

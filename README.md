@@ -1,12 +1,21 @@
 # Touch Keyboard
 
-Android のスマホ・タブレットを、USB ケーブルでつないだ Windows PC のキーボードとして使うアプリです。
+Android のスマホ・タブレットを PC のキーボードとして使うアプリです。接続方式は 2 つあり、メニューで切り替えます。
 
-- **スマホ側**: Android ネイティブアプリ（`android/`、Kotlin、外部ライブラリなし）
-- **PC 側**: `server.py`（Python 標準ライブラリだけで動作）
+| | 有線モード（USB） | 無線モード（Bluetooth） |
+|---|---|---|
+| 仕組み | USB (adb) 経由で PC の `server.py` に送り、Windows に入力 | スマホ自体が **Bluetooth キーボード** として PC に接続 |
+| PC 側の準備 | `server.py` と adb が必要（Windows のみ） | **不要**（Windows / Mac / Linux / iPad など） |
+| ログイン画面・UAC・管理者アプリ | 入力できない | 入力できる |
+| 遅延 | 3〜15 ms 程度 | 10〜20 ms 程度 |
+| キーリピート | アプリの設定でオン/オフ | PC 側の OS が行う |
+| スマホの条件 | Android 8 以上・USB デバッグ | Android 9 以上・HID 対応機種 |
+
+2 つのモードは完全に別々に動き、同時に使われることはありません。
 
 ```
-[Android アプリ] --TCP 127.0.0.1:8765--> (adb reverse / USB) --> [server.py] --SendInput--> Windows
+有線: [Android アプリ] --TCP 127.0.0.1:8765--> (adb reverse / USB) --> [server.py] --SendInput--> Windows
+無線: [Android アプリ] --Bluetooth HID (キーボード)--> PC
 ```
 
 ## ダウンロード
@@ -16,14 +25,25 @@ Android のスマホ・タブレットを、USB ケーブルでつないだ Wind
 - `TouchKeyboard-vX.Y.Z.apk` … Android アプリ
 - `TouchKeyboard-Server-vX.Y.Z.zip` … PC 側サーバー（Python 3.8 以上が必要）
 
-## 使い方
+## 使い方（無線モード）
+
+1. アプリをインストールする（APK をスマホで開く。「提供元不明のアプリ」の許可が必要）
+2. メニュー（⋮）→「無線（Bluetooth）」を選び、Bluetooth の権限を許可する
+3. メニュー →「接続する PC を選ぶ…」→「＋ 新しい PC とペアリング…」
+4. PC で「設定 → Bluetooth とデバイス → デバイスの追加 → Bluetooth」を開き、スマホの名前を選ぶ
+5. スマホと PC の確認画面で許可すると、自動で接続されます
+
+2 回目以降は、アプリを開くと前回の PC に自動で再接続します。別の PC には「接続する PC を選ぶ…」から切り替えます。
+アプリを閉じる（裏に回す）と Bluetooth キーボードとしての接続も切れます。
+
+## 使い方（有線モード）
 
 1. Android の **USB デバッグ** を有効にする
    （設定 → デバイス情報 →「ビルド番号」を 7 回タップ → 設定 → システム → 開発者向けオプション → USB デバッグ）
 2. USB で PC につなぎ、スマホに出る「USB デバッグを許可しますか？」で許可する
 3. アプリをインストールする（初回のみ）
    ```
-   adb install TouchKeyboard-v1.0.0.apk
+   adb install TouchKeyboard-v1.1.0.apk
    ```
    （スマホで APK を直接開いてインストールすることもできます。「提供元不明のアプリ」の許可が必要です）
 4. PC で zip を展開し、`start.bat`（または `python server.py`）を実行する
@@ -36,7 +56,8 @@ Android のスマホ・タブレットを、USB ケーブルでつないだ Wind
 ## 画面
 
 操作は右上の **⋮** だけです（上部のバーのどこをタップしても開きます）。
-メニューでレイアウト・JIS/US 配列・キーリピート・振動を切り替えます。
+メニューで接続方式（有線/無線）・レイアウト・JIS/US 配列・キーリピート（有線のみ）・振動を切り替えます。
+バーの左端に今のモード（有線/無線）が表示されます。
 
 | テンキーレス | 100% |
 |---|---|

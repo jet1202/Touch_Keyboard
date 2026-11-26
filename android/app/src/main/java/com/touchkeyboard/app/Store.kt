@@ -11,6 +11,14 @@ class Store(context: Context) {
     var layout: String
         get() = prefs.getString("layout", "tkl")!!
         set(v) = prefs.edit().putString("layout", v).apply()
+    /** 接続方式: "wired" (USB) または "wireless" (Bluetooth) */
+    var mode: String
+        get() = prefs.getString("mode", "wired")!!
+        set(v) = prefs.edit().putString("mode", v).apply()
+    /** 無線モードで最後に接続した PC の Bluetooth アドレス */
+    var btHost: String
+        get() = prefs.getString("btHost", "")!!
+        set(v) = prefs.edit().putString("btHost", v).apply()
     var jis: Boolean
         get() = prefs.getBoolean("jis", true)
         set(v) = prefs.edit().putBoolean("jis", v).apply()

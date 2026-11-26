@@ -2,6 +2,9 @@ package com.touchkeyboard.app
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.bluetooth.BluetoothAdapter
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ActivityInfo
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
@@ -23,7 +26,7 @@ import android.widget.PopupMenu
 import android.widget.Spinner
 import android.widget.TextView
 
-class MainActivity : Activity(), Connection.Listener, KeyboardView.Callbacks {
+class MainActivity : Activity(), OutputListener, KeyboardView.Callbacks {
 
     private lateinit var store: Store
     private lateinit var keyboard: KeyboardView
@@ -32,10 +35,11 @@ class MainActivity : Activity(), Connection.Listener, KeyboardView.Callbacks {
     private lateinit var status: TextView
     private lateinit var action: TextView
     private lateinit var editMenu: TextView
-    private var conn: Connection? = null
+    private var output: KeyOutput? = null
     private var profiles: MutableList<CustomLayout> = mutableListOf()
     private var connected = false
-    private var rtt = ""
+    private var detail = ""
+    private var askedEnableBt = false
 
     private val dp get() = resources.displayMetrics.density
 
@@ -97,7 +101,7 @@ class MainActivity : Activity(), Connection.Listener, KeyboardView.Callbacks {
 
     override fun onStart() {
         super.onStart()
-        conn = Connection(PORT, this).also { it.start() }
+        startOutput()
     }
 
     override fun onPause() {
@@ -107,8 +111,103 @@ class MainActivity : Activity(), Connection.Listener, KeyboardView.Callbacks {
 
     override fun onStop() {
         super.onStop()
-        conn?.stop()
-        conn = null
+        stopOutput()
+    }
+
+    // ------------------------------------------------------------------ 出力 (有線 / 無線 はどちらか一方だけ動かす)
+    private val wireless get() = store.mode == "wireless"
+
+    private fun startOutput() {
+        stopOutput()
+        if (!wireless) {
+            output = WiredOutput(this, { store.jis }, { store.repeat }).also { it.start() }
+            return
+        }
+        if (Build.VERSION.SDK_INT < 28) return onOutputState(false, "無線モードは Android 9 以上が必要です")
+        val perms = if (Build.VERSION.SDK_INT >= 31)
+            arrayOf(android.Manifest.permission.BLUETOOTH_CONNECT, android.Manifest.permission.BLUETOOTH_ADVERTISE) else emptyArray()
+        val missing = perms.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+        if (missing.isNotEmpty()) {
+            onOutputState(false, "Bluetooth の権限を許可してください")
+            requestPermissions(missing.toTypedArray(), REQ_BT_PERMISSION)
+            return
+        }
+        val bt = BluetoothOutput(this, this, { store.btHost }, { store.btHost = it })
+        output = bt
+        if (!bt.isBluetoothOn && !askedEnableBt) {
+            askedEnableBt = true
+            @Suppress("DEPRECATION")
+            startActivityForResult(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE), REQ_BT_ENABLE)
+        }
+        bt.start()
+    }
+
+    private fun stopOutput() {
+        keyboard.releaseAll()
+        output?.stop()
+        output = null
+        connected = false
+    }
+
+    private fun setMode(mode: String) {
+        if (store.mode == mode) return
+        stopOutput()
+        store.mode = mode
+        askedEnableBt = false
+        startOutput()
+        applySettings()
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != REQ_BT_PERMISSION) return
+        if (grantResults.isNotEmpty() && grantResults.all { it == PackageManager.PERMISSION_GRANTED }) startOutput()
+        else onOutputState(false, "Bluetooth の権限がないため無線モードを使えません")
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        @Suppress("DEPRECATION")
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_BT_ENABLE && wireless) startOutput()
+    }
+
+    override fun onOutputState(connected: Boolean, detail: String) {
+        this.connected = connected
+        this.detail = detail
+        updateBar()
+    }
+
+    /** 無線: 接続先の PC を選ぶ (ペアリング済み一覧 + 新規ペアリング) */
+    private fun showConnectDialog() {
+        val bt = output as? BluetoothOutput ?: return
+        if (!bt.isBluetoothOn) {
+            @Suppress("DEPRECATION")
+            startActivityForResult(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE), REQ_BT_ENABLE)
+            return
+        }
+        val devices = bt.bondedDevices
+        val names = devices.map { (it.name ?: it.address) + if (it == bt.host) "（接続中）" else "" } + "＋ 新しい PC とペアリング…"
+        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("接続する PC")
+            .setItems(names.toTypedArray()) { _, i ->
+                if (i < devices.size) bt.connect(devices[i]) else startPairing(bt)
+            }
+            .setNegativeButton("キャンセル", null)
+            .show()
+    }
+
+    private fun startPairing(bt: BluetoothOutput) {
+        startActivity(Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE)
+            .putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, 180))
+        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("PC とペアリング")
+            .setMessage("3 分間、このスマホが PC から見えるようになります。\n\n" +
+                "PC で「設定 → Bluetooth とデバイス → デバイスの追加 → Bluetooth」を開き、" +
+                "「${bt.adapterName}」を選んでください。\n\n" +
+                "スマホと PC に確認画面が出たら、両方で許可してください。ペアリングが終わると自動で接続されます。")
+            .setPositiveButton("OK", null)
+            .show()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -131,7 +230,6 @@ class MainActivity : Activity(), Connection.Listener, KeyboardView.Callbacks {
 
     // ------------------------------------------------------------------ 状態表示
     private fun applySettings() {
-        keyboard.repeat = store.repeat
         keyboard.haptics = store.haptics
         keyboard.jis = store.jis
         val cur = current()
@@ -149,6 +247,7 @@ class MainActivity : Activity(), Connection.Listener, KeyboardView.Callbacks {
 
     private fun updateBar() {
         (dot.background as GradientDrawable).setColor(if (connected) 0xFF2ECC71.toInt() else 0xFFE74C3C.toInt())
+        val modeName = if (wireless) "無線" else "有線"
         if (keyboard.editing) {
             title.text = "編集中: ${current()?.name}"
             status.text = "空き場所をドラッグで追加 ／ ドラッグで移動 ／ 四隅で大きさ ／ タップでキー設定"
@@ -157,24 +256,14 @@ class MainActivity : Activity(), Connection.Listener, KeyboardView.Callbacks {
             action.setTextColor(0xFF4A7CFF.toInt())
         } else {
             val name = if (store.layout == "custom") current()?.name else Layouts.PRESETS[store.layout]
-            title.text = "$name · ${if (store.jis) "JIS" else "US"}"
-            status.text = if (connected) rtt else "未接続 — USB で PC につなぎ、PC でサーバーを起動してください"
+            title.text = "$modeName │ $name · ${if (store.jis) "JIS" else "US"}"
+            status.text = detail
             editMenu.visibility = View.GONE
             action.text = "⋮"
             action.setTextColor(0xFFE8E9EE.toInt())
         }
     }
 
-    override fun onConnectionChanged(connected: Boolean) {
-        this.connected = connected
-        if (!connected) rtt = ""
-        updateBar()
-    }
-
-    override fun onRtt(ms: Double) {
-        rtt = String.format("%.1f ms", ms)
-        if (!keyboard.editing) status.text = rtt
-    }
 
     // ------------------------------------------------------------------ メニュー (UI はこれだけ)
     private fun showMenu() {
@@ -219,12 +308,20 @@ class MainActivity : Activity(), Connection.Listener, KeyboardView.Callbacks {
                 true
             }
         } else {
+            // 接続方式 (有線 / 無線)
+            m.add(G_MODE, 50, 0, "有線（USB）").isChecked = !wireless
+            m.add(G_MODE, 51, 1, "無線（Bluetooth）").isChecked = wireless
+            m.setGroupCheckable(G_MODE, true, true)
+            if (wireless) {
+                m.add(G_MODE_OPT, 60, 2, "接続する PC を選ぶ…")
+                if (connected) m.add(G_MODE_OPT, 61, 3, "切断")
+            }
             // レイアウト一覧: プリセット + 保存したカスタム
             val presets = Layouts.PRESETS.keys.toList()
-            presets.forEachIndexed { i, id -> m.add(G_LAYOUT, 10 + i, i, Layouts.PRESETS[id]).isChecked = store.layout == id }
+            presets.forEachIndexed { i, id -> m.add(G_LAYOUT, 10 + i, 100 + i, Layouts.PRESETS[id]).isChecked = store.layout == id }
             val inCustom = store.layout == "custom"
             profiles.forEachIndexed { i, p ->
-                m.add(G_LAYOUT, 200 + i, 5 + i, p.name).isChecked = inCustom && p === current()
+                m.add(G_LAYOUT, 200 + i, 110 + i, p.name).isChecked = inCustom && p === current()
             }
             m.setGroupCheckable(G_LAYOUT, true, true)
             m.add(G_KB, 20, 500, "JIS 配列").isChecked = store.jis
@@ -232,10 +329,15 @@ class MainActivity : Activity(), Connection.Listener, KeyboardView.Callbacks {
             m.setGroupCheckable(G_KB, true, true)
             if (inCustom) m.add(G_OPT, 3, 600, "「${current()?.name}」を編集…")
             m.add(G_OPT, 40, 601, "＋ 新しいカスタムを作成…")
-            m.add(G_OPT, 30, 602, "キーリピート").apply { isCheckable = true; isChecked = store.repeat }
+            // 無線では PC 側 (Windows) がキーリピートを行うので、この設定は有線だけ
+            if (!wireless) m.add(G_OPT, 30, 602, "キーリピート").apply { isCheckable = true; isChecked = store.repeat }
             m.add(G_OPT, 31, 603, "振動").apply { isCheckable = true; isChecked = store.haptics }
             pm.setOnMenuItemClickListener { item ->
                 when (val id = item.itemId) {
+                    50 -> setMode("wired")
+                    51 -> setMode("wireless")
+                    60 -> showConnectDialog()
+                    61 -> (output as? BluetoothOutput)?.disconnect()
                     in 10..13 -> { store.layout = presets[id - 10]; applySettings() }
                     in 200 until 200 + profiles.size -> { store.layout = "custom"; store.customId = profiles[id - 200].id; applySettings() }
                     20, 21 -> { store.jis = id == 20; applySettings() }
@@ -290,8 +392,12 @@ class MainActivity : Activity(), Connection.Listener, KeyboardView.Callbacks {
     }
 
     // ------------------------------------------------------------------ KeyboardView.Callbacks
-    override fun send(bytes: ByteArray) {
-        conn?.send(bytes)
+    override fun keys(codes: List<String>, down: Boolean) {
+        output?.keys(codes, down)
+    }
+
+    override fun releaseAllKeys() {
+        output?.releaseAll()
     }
 
     override fun customChanged() {
@@ -349,5 +455,9 @@ class MainActivity : Activity(), Connection.Listener, KeyboardView.Callbacks {
         private const val G_LAYOUT = 1
         private const val G_KB = 2
         private const val G_OPT = 3
+        private const val G_MODE = 4
+        private const val G_MODE_OPT = 5
+        private const val REQ_BT_PERMISSION = 1
+        private const val REQ_BT_ENABLE = 2
     }
 }
