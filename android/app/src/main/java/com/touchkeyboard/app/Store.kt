@@ -29,6 +29,14 @@ class Store(context: Context) {
     var customPortrait: Boolean
         get() = prefs.getBoolean("customPortrait", false)
         set(v) = prefs.edit().putBoolean("customPortrait", v).apply()
+    /** タッチパッドのポインターの速さ (0.6 / 1.0 / 1.6) */
+    var tpSpeed: Float
+        get() = prefs.getFloat("tpSpeed", 1f)
+        set(v) = prefs.edit().putFloat("tpSpeed", v).apply()
+    /** タッチパッドのスクロール方向 (true = 指の動きに合わせて画面が動く) */
+    var tpNaturalScroll: Boolean
+        get() = prefs.getBoolean("tpNaturalScroll", true)
+        set(v) = prefs.edit().putBoolean("tpNaturalScroll", v).apply()
     var haptics: Boolean
         get() = prefs.getBoolean("haptics", true)
         set(v) = prefs.edit().putBoolean("haptics", v).apply()

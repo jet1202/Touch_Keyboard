@@ -26,10 +26,11 @@ import android.widget.PopupMenu
 import android.widget.Spinner
 import android.widget.TextView
 
-class MainActivity : Activity(), OutputListener, KeyboardView.Callbacks {
+class MainActivity : Activity(), OutputListener, KeyboardView.Callbacks, TouchpadView.Callbacks {
 
     private lateinit var store: Store
     private lateinit var keyboard: KeyboardView
+    private lateinit var touchpad: TouchpadView
     private lateinit var dot: View
     private lateinit var title: TextView
     private lateinit var status: TextView
@@ -83,12 +84,18 @@ class MainActivity : Activity(), OutputListener, KeyboardView.Callbacks {
         }
 
         keyboard = KeyboardView(this).apply { callbacks = this@MainActivity }
+        touchpad = TouchpadView(this).apply { callbacks = this@MainActivity; visibility = View.GONE }
+        // キーボードとタッチパッドは同じ場所に重ね、どちらか一方だけを表示する
+        val content = android.widget.FrameLayout(this).apply {
+            addView(keyboard, android.widget.FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+            addView(touchpad, android.widget.FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        }
 
         setContentView(LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(0xFF16171B.toInt())
             addView(bar, LinearLayout.LayoutParams(MATCH_PARENT, (30 * dp).toInt()))
-            addView(keyboard, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+            addView(content, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
         })
 
         applySettings()
@@ -106,6 +113,7 @@ class MainActivity : Activity(), OutputListener, KeyboardView.Callbacks {
 
     override fun onPause() {
         super.onPause()
+        touchpad.reset()
         keyboard.releaseAll()
     }
 
@@ -143,6 +151,7 @@ class MainActivity : Activity(), OutputListener, KeyboardView.Callbacks {
     }
 
     private fun stopOutput() {
+        touchpad.reset()
         keyboard.releaseAll()
         output?.stop()
         output = null
@@ -212,7 +221,7 @@ class MainActivity : Activity(), OutputListener, KeyboardView.Callbacks {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) hideSystemBars() else keyboard.releaseAll()
+        if (hasFocus) hideSystemBars() else { keyboard.releaseAll(); touchpad.reset() }
     }
 
     @Suppress("DEPRECATION")
@@ -232,12 +241,20 @@ class MainActivity : Activity(), OutputListener, KeyboardView.Callbacks {
     private fun applySettings() {
         keyboard.haptics = store.haptics
         keyboard.jis = store.jis
+        touchpad.haptics = store.haptics
+        touchpad.speed = store.tpSpeed
+        touchpad.naturalScroll = store.tpNaturalScroll
         val cur = current()
         if (store.layout == "custom" && cur == null) store.layout = "tkl"
-        if (store.layout == "custom") keyboard.showCustom(cur!!.buttons) else keyboard.showPreset(store.layout)
+        val isPad = store.layout == TOUCHPAD
+        if (isPad) keyboard.releaseAll() else touchpad.reset()
+        keyboard.visibility = if (isPad) View.GONE else View.VISIBLE
+        touchpad.visibility = if (isPad) View.VISIBLE else View.GONE
+        if (store.layout == "custom") keyboard.showCustom(cur!!.buttons)
+        else if (!isPad) keyboard.showPreset(store.layout)
         // キーボード配列は横画面、テンキーは端末の向きに従う、カスタムはレイアウトごとの設定
         requestedOrientation = when (store.layout) {
-            "numpad" -> ActivityInfo.SCREEN_ORIENTATION_FULL_USER
+            "numpad", TOUCHPAD -> ActivityInfo.SCREEN_ORIENTATION_FULL_USER
             "custom" -> if (cur?.portrait == true) ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
                         else ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
             else -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
@@ -255,8 +272,11 @@ class MainActivity : Activity(), OutputListener, KeyboardView.Callbacks {
             action.text = "完了"
             action.setTextColor(0xFF4A7CFF.toInt())
         } else {
-            val name = if (store.layout == "custom") current()?.name else Layouts.PRESETS[store.layout]
-            title.text = "$modeName │ $name · ${if (store.jis) "JIS" else "US"}"
+            title.text = when (store.layout) {
+                TOUCHPAD -> "$modeName │ タッチパッド"
+                "custom" -> "$modeName │ ${current()?.name} · ${if (store.jis) "JIS" else "US"}"
+                else -> "$modeName │ ${Layouts.PRESETS[store.layout]} · ${if (store.jis) "JIS" else "US"}"
+            }
             status.text = detail
             editMenu.visibility = View.GONE
             action.text = "⋮"
@@ -319,6 +339,7 @@ class MainActivity : Activity(), OutputListener, KeyboardView.Callbacks {
             // レイアウト一覧: プリセット + 保存したカスタム
             val presets = Layouts.PRESETS.keys.toList()
             presets.forEachIndexed { i, id -> m.add(G_LAYOUT, 10 + i, 100 + i, Layouts.PRESETS[id]).isChecked = store.layout == id }
+            m.add(G_LAYOUT, 15, 104, "タッチパッド").isChecked = store.layout == TOUCHPAD
             val inCustom = store.layout == "custom"
             profiles.forEachIndexed { i, p ->
                 m.add(G_LAYOUT, 200 + i, 110 + i, p.name).isChecked = inCustom && p === current()
@@ -330,6 +351,12 @@ class MainActivity : Activity(), OutputListener, KeyboardView.Callbacks {
             if (inCustom) m.add(G_OPT, 3, 600, "「${current()?.name}」を編集…")
             m.add(G_OPT, 40, 601, "＋ 新しいカスタムを作成…")
             // 無線では PC 側 (Windows) がキーリピートを行うので、この設定は有線だけ
+            if (store.layout == TOUCHPAD) {
+                val sp = m.addSubMenu(G_OPT, 0, 590, "ポインターの速さ…")
+                SPEEDS.forEachIndexed { i, (v, label) -> sp.add(9, 70 + i, i, label).isChecked = store.tpSpeed == v }
+                sp.setGroupCheckable(9, true, true)
+                m.add(G_OPT, 75, 591, "スクロール方向を反転").apply { isCheckable = true; isChecked = !store.tpNaturalScroll }
+            }
             if (!wireless) m.add(G_OPT, 30, 602, "キーリピート").apply { isCheckable = true; isChecked = store.repeat }
             m.add(G_OPT, 31, 603, "振動").apply { isCheckable = true; isChecked = store.haptics }
             pm.setOnMenuItemClickListener { item ->
@@ -339,6 +366,9 @@ class MainActivity : Activity(), OutputListener, KeyboardView.Callbacks {
                     60 -> showConnectDialog()
                     61 -> (output as? BluetoothOutput)?.disconnect()
                     in 10..13 -> { store.layout = presets[id - 10]; applySettings() }
+                    15 -> { store.layout = TOUCHPAD; applySettings() }
+                    in 70 until 70 + SPEEDS.size -> { store.tpSpeed = SPEEDS[id - 70].first; applySettings() }
+                    75 -> { store.tpNaturalScroll = !store.tpNaturalScroll; applySettings() }
                     in 200 until 200 + profiles.size -> { store.layout = "custom"; store.customId = profiles[id - 200].id; applySettings() }
                     20, 21 -> { store.jis = id == 20; applySettings() }
                     3 -> setEditing(true)
@@ -400,6 +430,27 @@ class MainActivity : Activity(), OutputListener, KeyboardView.Callbacks {
         output?.releaseAll()
     }
 
+    override fun mouseMove(dx: Int, dy: Int) {
+        output?.mouseMove(dx, dy)
+    }
+
+    override fun mouseButton(button: Int, down: Boolean) {
+        output?.mouseButton(button, down)
+    }
+
+    override fun mouseWheel(ticks: Int) {
+        output?.mouseWheel(ticks)
+    }
+
+    override fun mouseHWheel(ticks: Int) {
+        output?.mouseHWheel(ticks)
+    }
+
+    /** ピンチでズームする間は Ctrl を押したままにする (Ctrl + ホイール = ズーム) */
+    override fun zoomModifier(down: Boolean) {
+        output?.keys(listOf("ControlLeft"), down)
+    }
+
     override fun customChanged() {
         store.saveProfiles(profiles)
     }
@@ -452,6 +503,8 @@ class MainActivity : Activity(), OutputListener, KeyboardView.Callbacks {
 
     companion object {
         const val PORT = 8765
+        private const val TOUCHPAD = "touchpad"
+        private val SPEEDS = listOf(0.6f to "遅い", 1f to "普通", 1.6f to "速い")
         private const val G_LAYOUT = 1
         private const val G_KB = 2
         private const val G_OPT = 3

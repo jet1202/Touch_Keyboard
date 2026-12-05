@@ -9,6 +9,15 @@ interface KeyOutput {
     fun stop()
     fun keys(codes: List<String>, down: Boolean)
     fun releaseAll()
+
+    // タッチパッド用 (マウス)
+    fun mouseMove(dx: Int, dy: Int)
+    /** button: 1 = 左, 2 = 右 */
+    fun mouseButton(button: Int, down: Boolean)
+    /** 1 tick = 1/8 ノッチ。正 = 上 (奥) へスクロール */
+    fun mouseWheel(ticks: Int)
+    /** 横スクロール。1 tick = 1/8 ノッチ。正 = 右へ */
+    fun mouseHWheel(ticks: Int)
 }
 
 interface OutputListener {
@@ -48,6 +57,37 @@ class WiredOutput(
 
     override fun releaseAll() {
         conn?.send(byteArrayOf(5, 0, 0))
+    }
+
+    // マウス: 7 = 移動 (dx, dy は符号付き 1 バイト), 8 = ボタン (button, down), 9 / 10 = 縦 / 横ホイール (ticks 符号付き)
+    override fun mouseMove(dx: Int, dy: Int) {
+        val out = ArrayList<Byte>()
+        var x = dx; var y = dy
+        while (x != 0 || y != 0) { // 1 回で送れるのは ±127 まで
+            val sx = x.coerceIn(-127, 127); val sy = y.coerceIn(-127, 127)
+            out += 7; out += sx.toByte(); out += sy.toByte()
+            x -= sx; y -= sy
+        }
+        if (out.isNotEmpty()) conn?.send(out.toByteArray())
+    }
+
+    override fun mouseButton(button: Int, down: Boolean) {
+        conn?.send(byteArrayOf(8, button.toByte(), (if (down) 1 else 0).toByte()))
+    }
+
+    override fun mouseWheel(ticks: Int) = sendWheel(9, ticks)
+
+    override fun mouseHWheel(ticks: Int) = sendWheel(10, ticks) // 10 = 横ホイール
+
+    private fun sendWheel(op: Int, ticks: Int) {
+        val out = ArrayList<Byte>()
+        var t = ticks
+        while (t != 0) {
+            val s = t.coerceIn(-127, 127)
+            out += op.toByte(); out += s.toByte(); out += 0
+            t -= s
+        }
+        if (out.isNotEmpty()) conn?.send(out.toByteArray())
     }
 
     override fun onConnectionChanged(connected: Boolean) {

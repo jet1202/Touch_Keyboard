@@ -14,7 +14,9 @@ Win32 SendInput (スキャンコード) で PC にキー入力を発生させる
     [op, a, b]  op の 0x80 ビット = キーリピート無効
     1/2 = スキャンコード down/up (a=scancode, b=extended)
     3/4 = 仮想キー down/up (a=vk)
-    5 = 全キー解放, 6 = ping (サーバーは同じ 3 バイトを返す)
+    5 = 全キー解放 (マウスボタンも), 6 = ping (サーバーは同じ 3 バイトを返す)
+    7 = マウス移動 (a=dx, b=dy, 符号付き), 8 = マウスボタン (a=1 左 / 2 右 / 4 中, b=1 押す / 0 離す)
+    9 = ホイール (a=符号付き, 1 = 1/8 ノッチ, 正 = 上), 10 = 横ホイール (同じ単位, 正 = 右)
 """
 import argparse
 import asyncio
@@ -42,7 +44,13 @@ DRY_RUN = False
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 ULONG_PTR = ctypes.c_size_t
 
+INPUT_MOUSE = 0
 INPUT_KEYBOARD = 1
+MOUSEEVENTF_MOVE = 0x0001
+MOUSEEVENTF_WHEEL = 0x0800
+MOUSEEVENTF_HWHEEL = 0x1000
+# ボタン → (押す, 離す) のフラグ
+MOUSE_BUTTON_FLAGS = {1: (0x0002, 0x0004), 2: (0x0008, 0x0010), 4: (0x0020, 0x0040)}
 KEYEVENTF_EXTENDEDKEY = 0x0001
 KEYEVENTF_KEYUP = 0x0002
 KEYEVENTF_SCANCODE = 0x0008
@@ -91,6 +99,19 @@ def inject(key, up):
               "管理者権限のウィンドウには、サーバーも管理者で起動しないと入力できません。")
 
 
+def inject_mouse(flags, dx=0, dy=0, data=0):
+    if DRY_RUN:
+        print(f"[dry-run] mouse flags={flags:#06x} dx={dx} dy={dy} data={data}")
+        return
+    mi = MOUSEINPUT(dx, dy, data & 0xFFFFFFFF, flags, 0, 0)
+    inp = INPUT(type=INPUT_MOUSE, mi=mi)
+    user32.SendInput(1, ctypes.byref(inp), _INPUT_SIZE)
+
+
+def signed8(v):
+    return v - 256 if v > 127 else v
+
+
 def typematic():
     """Windows のキーリピート設定 (遅延, 間隔) を秒で返す。"""
     d, s = wintypes.UINT(), wintypes.DWORD()
@@ -105,6 +126,7 @@ def typematic():
 class KeySession:
     def __init__(self):
         self.held = set()
+        self.buttons = set()  # 押しているマウスボタン
         self.repeat_key = None
         self.repeat_task = None
         self.delay, self.interval = typematic()
@@ -128,6 +150,19 @@ class KeySession:
         for key in list(self.held):
             inject(key, True)
         self.held.clear()
+        for b in list(self.buttons):
+            inject_mouse(MOUSE_BUTTON_FLAGS[b][1])
+        self.buttons.clear()
+
+    def mouse_button(self, button, down):
+        flags = MOUSE_BUTTON_FLAGS.get(button)
+        if not flags:
+            return
+        if down:
+            self.buttons.add(button)
+        else:
+            self.buttons.discard(button)
+        inject_mouse(flags[0] if down else flags[1])
 
     def _stop_repeat(self):
         if self.repeat_task:
@@ -162,6 +197,14 @@ def handle_command(raw, a, b, sess, writer):
         sess.release_all()
     elif op == 6:
         writer.write(bytes((6, a, b)))
+    elif op == 7:
+        inject_mouse(MOUSEEVENTF_MOVE, signed8(a), signed8(b))
+    elif op == 8:
+        sess.mouse_button(a, b == 1)
+    elif op == 9:
+        inject_mouse(MOUSEEVENTF_WHEEL, data=signed8(a) * 15)  # 120 (1 ノッチ) / 8
+    elif op == 10:
+        inject_mouse(MOUSEEVENTF_HWHEEL, data=signed8(a) * 15)
 
 
 async def handle_client(reader, writer):

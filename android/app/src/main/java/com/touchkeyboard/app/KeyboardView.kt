@@ -42,7 +42,13 @@ class KeyboardView(context: Context) : View(context) {
         set(v) { field = v; selected = null; drag = null; releaseAll(); invalidate() }
     private var selected: CustomButton? = null
 
-    private class RKey(val rect: RectF, val codes: List<String>, val fn: String?, val label: String, val mod: Boolean, val src: CustomButton?)
+    private class RKey(val rect: RectF, val codes: List<String>, val fn: String?, val label: String, val mod: Boolean, val src: CustomButton?) {
+        /** 文字の配置は毎フレーム計算せず、通常時 / Fn 時それぞれ 1 回だけ計算して使い回す */
+        var labelNormal: LabelLayout? = null
+        var labelFn: LabelLayout? = null
+    }
+
+    private class LabelLayout(val lines: List<String>, val size: Float, val twoLegend: Boolean, val baselines: FloatArray)
     private val keys = ArrayList<RKey>()
     private var downCount = IntArray(0)
 
@@ -223,28 +229,42 @@ class KeyboardView(context: Context) : View(context) {
         else -> k.codes.joinToString("+") { Keys.label(it, jis).split('\n').last() }
     }
 
-    private fun drawLabel(c: Canvas, k: RKey, r: RectF, down: Boolean) {
-        val showFn = fnCount > 0 && k.fn != null
+    private fun layoutLabel(k: RKey, showFn: Boolean): LabelLayout {
+        // 押下時と非押下時で縦位置がずれないよう、非押下時の矩形 (下端の影を除いた範囲) で計算する
+        val r = RectF(k.rect.left, k.rect.top, k.rect.right, k.rect.bottom - edge)
         val lines = labelOf(k, showFn).split('\n')
         val twoLegend = lines.size == 2 && k.codes.size == 1 && k.label.isEmpty() && !showFn
         var size = min(r.height() * (if (lines.size > 1) 0.30f else 0.42f), 34 * dp)
         text.textSize = size
         val widest = lines.maxOf { text.measureText(it) }
         if (widest > r.width() * 0.84f) size *= r.width() * 0.84f / widest
+        val lineH = size * 1.15f
+        var y = r.centerY() - lineH * lines.size / 2 + lineH / 2
+        val baselines = FloatArray(lines.size)
+        for (i in lines.indices) {
+            text.textSize = if (twoLegend && i == 0) size * 0.78f else size
+            baselines[i] = y - (text.ascent() + text.descent()) / 2
+            y += lineH
+        }
+        return LabelLayout(lines, size, twoLegend, baselines)
+    }
+
+    private fun drawLabel(c: Canvas, k: RKey, r: RectF, down: Boolean) {
+        val showFn = fnCount > 0 && k.fn != null
+        val l = if (showFn) k.labelFn ?: layoutLabel(k, true).also { k.labelFn = it }
+                else k.labelNormal ?: layoutLabel(k, false).also { k.labelNormal = it }
         val color = when {
             down -> 0xFFFFFFFF.toInt()
             showFn -> FN
             k.mod -> MOD_TEXT
             else -> TEXT
         }
-        val lineH = size * 1.15f
-        var y = r.centerY() - lineH * lines.size / 2 + lineH / 2
-        for ((i, line) in lines.withIndex()) {
-            val sub = twoLegend && i == 0
-            text.textSize = if (sub) size * 0.78f else size
+        val dy = r.bottom - (k.rect.bottom - edge) // 押下中は影の分だけ下にずらす
+        for (i in l.lines.indices) {
+            val sub = l.twoLegend && i == 0
+            text.textSize = if (sub) l.size * 0.78f else l.size
             text.color = if (sub && !down) SUB_TEXT else color
-            c.drawText(line, r.centerX(), y - (text.ascent() + text.descent()) / 2, text)
-            y += lineH
+            c.drawText(l.lines[i], r.centerX(), l.baselines[i] + dy / 2, text)
         }
     }
 
